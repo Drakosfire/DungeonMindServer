@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from statblocks_v1.api.dependencies import (
     Clock,
@@ -416,6 +416,27 @@ async def append_revision(
         idempotency_replay=outcome.replayed,
     )
     return outcome.revision
+
+
+@router.delete(
+    "/statblocks/{statblock_id}",
+    status_code=204,
+    responses=_RESOURCE_WRITE_ERROR_RESPONSES,
+    operation_id="purge_statblock_v1",
+    dependencies=[Depends(require_persistence_enabled)],
+)
+async def purge_statblock(
+    statblock_id: Annotated[str, Path(pattern=r"^sb_[a-z0-9]+$")],
+    expected_revision_id: Annotated[str, Query(pattern=r"^rev_[a-z0-9]+$")],
+    http_request: Request,
+    persistence: Annotated[
+        StatblockPersistenceRepository, Depends(get_persistence_repository)
+    ],
+) -> Response:
+    """Purge the exact canonical identity after the calling service authorizes its World."""
+    await asyncio.to_thread(persistence.purge_statblock_revisions, statblock_id, expected_revision_id)
+    bind_outcome(http_request, "success", operation="statblock_purge", statblock_id=statblock_id)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.get(

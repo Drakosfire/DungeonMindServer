@@ -602,3 +602,37 @@ def test_openapi_resource_errors_and_no_mutation_routes(resource_client) -> None
     for method in ("put", "patch", "delete"):
         assert method not in revision_collection
         assert method not in revision_item
+
+
+def test_purge_requires_service_auth_and_exact_latest_revision(resource_client):
+    client, definition, _, _, _, headers = resource_client
+    collection = "/api/internal/dungeonbuddy/v1/statblocks"
+    payload = _create_payload(definition, "purge-create")
+    created = client.post(collection, json=payload, headers=headers).json()
+    first = created["revision"]["revision_id"]
+    target = f'{collection}/{created["statblock"]["statblock_id"]}'
+    appended = client.post(
+        f"{target}/revisions",
+        json={**_create_payload(definition, "purge-append"), "parent_revision_id": first},
+        headers=headers,
+    )
+    assert appended.status_code == 200
+    latest = appended.json()["revision_id"]
+    exact = {"expected_revision_id": latest}
+
+    assert client.delete(target, params=exact).status_code == 401
+    assert client.delete(target, headers=headers).status_code == 422
+    assert client.delete(target, params={"expected_revision_id": first}, headers=headers).status_code == 409
+    assert client.get(f"{target}/revisions/{first}", headers=headers).status_code == 200
+
+    for _ in range(2):
+        result = client.delete(target, params=exact, headers=headers)
+        assert result.status_code == 204
+        assert result.headers["cache-control"] == "no-store"
+    for path in (target, f"{target}/revisions", f"{target}/revisions/{first}", f"{target}/revisions/{latest}"):
+        assert client.get(path, headers=headers).status_code == 404
+    assert client.post(collection, json=payload, headers=headers).status_code == 404
+
+    delete = client.app.openapi()["paths"][f"{collection}/{{statblock_id}}"]["delete"]
+    assert delete["operationId"] == "purge_statblock_v1"
+    assert {"204", "401", "404", "409", "422", "503"} <= delete["responses"].keys()

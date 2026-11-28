@@ -617,6 +617,7 @@ class InMemoryStatblockPersistenceRepository:
         self._id_factory = id_factory or DeterministicIdFactory()
         self._lock = RLock()
         self._statblocks: dict[str, StatblockResourceV1] = {}
+        self._purged: dict[str, str] = {}
         self._revisions: dict[tuple[str, str], StatblockRevisionResourceV1] = {}
         self._idempotency: dict[tuple[str, str, str], IdempotencyRecordV1] = {}
 
@@ -678,7 +679,7 @@ class InMemoryStatblockPersistenceRepository:
             now = self._clock()
             statblock_id = self._id_factory("sb")
             revision_id = self._id_factory("rev")
-            if statblock_id in self._statblocks:
+            if statblock_id in self._statblocks or statblock_id in self._purged:
                 raise ImmutableResourceConflictError("statblock", statblock_id)
             if (statblock_id, revision_id) in self._revisions:
                 raise ImmutableRevisionConflictError(revision_id)
@@ -784,6 +785,22 @@ class InMemoryStatblockPersistenceRepository:
                 now,
             )
             return _copy(revision)
+
+    def purge_statblock_revisions(self, statblock_id: str, expected_revision_id: str) -> None:
+        with self._lock:
+            statblock = self._statblocks.get(statblock_id)
+            latest = statblock.latest_revision_id if statblock else self._purged.get(statblock_id)
+            if latest is None:
+                raise StatblockNotFoundError(statblock_id)
+            if latest != expected_revision_id:
+                raise StaleParentRevisionError(statblock_id, expected_revision_id, latest)
+            if statblock is None:
+                return
+            self._purged[statblock_id] = latest
+            del self._statblocks[statblock_id]
+            for key in tuple(self._revisions):
+                if key[0] == statblock_id:
+                    del self._revisions[key]
 
     def _replay(
         self, scope: str, operation: str, key: str, digest: str

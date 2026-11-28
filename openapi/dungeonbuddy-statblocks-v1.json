@@ -6253,6 +6253,117 @@
       }
     },
     "/api/internal/dungeonbuddy/v1/statblocks/{statblock_id}": {
+      "delete": {
+        "description": "Purge the exact canonical identity after the calling service authorizes its World.",
+        "operationId": "purge_statblock_v1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "statblock_id",
+            "required": true,
+            "schema": {
+              "pattern": "^sb_[a-z0-9]+$",
+              "title": "Statblock Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rev_[a-z0-9]+$",
+              "title": "Expected Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-DungeonBuddy-Internal-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Dungeonbuddy-Internal-Key"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Missing internal API key"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Invalid internal API key"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Statblock, revision, or acceptance candidate not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Idempotency conflict, parent mismatch, stale parent, or immutable ID conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Request validation or persistence-mode validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeV1"
+                }
+              }
+            },
+            "description": "Internal service misconfigured, provider unavailable, or persistence unavailable"
+          }
+        },
+        "summary": "Purge Statblock",
+        "tags": [
+          "DungeonBuddy Statblocks v1"
+        ]
+      },
       "get": {
         "operationId": "get_statblock_v1",
         "parameters": [
