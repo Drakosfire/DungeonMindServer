@@ -117,6 +117,59 @@ def test_firestore_create_round_trip_and_create_replay(firestore_client, bruiser
     assert loaded.definition_digest == first.definition_digest
 
 
+def test_purge_fences_replay_and_resumes_after_batch_failure(firestore_client, bruiser, monkeypatch):
+    from google.cloud.firestore_v1.transaction import Transaction
+    from statblocks_v1.domain.errors import TransactionIndeterminateError
+
+    repo = FirestoreStatblockPersistenceRepository(firestore_client)
+    create = CreateStatblockCommand(
+        caller_scope="dungeonbuddy", idempotency_key=uuid.uuid4().hex,
+        definition=bruiser, created_by="dungeonbuddy",
+    )
+    statblock, first = repo.create_statblock(create)
+    append = AppendRevisionCommand(
+        caller_scope="dungeonbuddy", idempotency_key=uuid.uuid4().hex,
+        statblock_id=statblock.statblock_id, parent_revision_id=first.revision_id,
+        definition=bruiser,
+    )
+    second = repo.append_revision(append)
+    identifier = statblock.statblock_id
+    other, _ = repo.create_statblock(CreateStatblockCommand(
+        caller_scope="dungeonbuddy", idempotency_key=uuid.uuid4().hex,
+        definition=bruiser, created_by="dungeonbuddy",
+    ))
+    with pytest.raises(StaleParentRevisionError):
+        repo.purge_statblock_revisions(identifier, first.revision_id)
+    assert len(repo.list_for_statblock(identifier)) == 2
+
+    def fail_delete(*args, **kwargs):
+        raise OSError("simulated deletion failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Transaction, "delete", fail_delete)
+        with pytest.raises(TransactionIndeterminateError):
+            repo.purge_statblock_revisions(identifier, second.revision_id)
+
+    with pytest.raises(StatblockNotFoundError):
+        repo.get(identifier)
+    with pytest.raises(StatblockNotFoundError):
+        repo.create_statblock(create)
+    with pytest.raises(StatblockNotFoundError):
+        repo.append_revision(append)
+    with pytest.raises(StatblockNotFoundError):
+        repo.get_revision(identifier, first.revision_id)
+
+    restarted = FirestoreStatblockPersistenceRepository(firestore_client)
+    restarted.purge_statblock_revisions(identifier, second.revision_id)
+    restarted.purge_statblock_revisions(identifier, second.revision_id)
+    parent = firestore_client.collection(STATBLOCKS_COLLECTION).document(identifier)
+    assert parent.get().to_dict() == {
+        "purge_state": "complete", "latest_revision_id": second.revision_id
+    }
+    assert list(parent.collection("revisions").stream()) == []
+    assert restarted.get(other.statblock_id) == other
+
+
 def test_firestore_restart_replay_returns_identical_revision(firestore_client, bruiser):
     """Recreate the repository instance to prove durable idempotency survives process restart."""
     key = f"fs-restart-{uuid.uuid4().hex[:8]}"

@@ -1022,13 +1022,14 @@ class FirestoreStatblockPersistenceRepository:
             snapshot = self._document(self._statblocks_collection, statblock_id).get()
         except Exception as error:
             raise PersistenceUnavailableError() from error
-        if not snapshot.exists:
+        if not snapshot.exists or snapshot.to_dict().get("purge_state"):
             raise StatblockNotFoundError(statblock_id)
         return StatblockResourceV1.model_validate(snapshot.to_dict())
 
     def get_revision(self, statblock_id: str, revision_id: str) -> StatblockRevisionResourceV1:
         try:
-            if not self._document(self._statblocks_collection, statblock_id).get().exists:
+            parent = self._document(self._statblocks_collection, statblock_id).get()
+            if not parent.exists or parent.to_dict().get("purge_state"):
                 raise StatblockNotFoundError(statblock_id)
             snapshot = self._revision_document(statblock_id, revision_id).get()
         except StatblockNotFoundError:
@@ -1041,7 +1042,8 @@ class FirestoreStatblockPersistenceRepository:
 
     def list_for_statblock(self, statblock_id: str) -> list[StatblockRevisionResourceV1]:
         try:
-            if not self._document(self._statblocks_collection, statblock_id).get().exists:
+            parent = self._document(self._statblocks_collection, statblock_id).get()
+            if not parent.exists or parent.to_dict().get("purge_state"):
                 raise StatblockNotFoundError(statblock_id)
             snapshots = list(
                 self._document(self._statblocks_collection, statblock_id).collection("revisions").stream()
@@ -1054,6 +1056,53 @@ class FirestoreStatblockPersistenceRepository:
             StatblockRevisionResourceV1.model_validate(snapshot.to_dict())
             for snapshot in snapshots
         ]
+
+    def purge_statblock_revisions(self, statblock_id: str, expected_revision_id: str) -> None:
+        """Fence the identity, then remove revision documents in retryable batches.
+
+        Retain only the purge marker and existing replay identifiers. A retried
+        create must resolve the deleted identity instead of creating a new one.
+        """
+        from google.cloud.firestore_v1 import transactional
+
+        ref = self._document(self._statblocks_collection, statblock_id)
+        revisions = ref.collection("revisions")
+
+        @transactional
+        def fence(transaction):
+            snapshot = ref.get(transaction=transaction)
+            if not snapshot.exists:
+                raise StatblockNotFoundError(statblock_id)
+            record = snapshot.to_dict()
+            latest = record["latest_revision_id"]
+            if latest != expected_revision_id:
+                raise StaleParentRevisionError(statblock_id, expected_revision_id, latest)
+            if not record.get("purge_state"):
+                transaction.set(ref, {"purge_state": "pending", "latest_revision_id": latest})
+
+        @transactional
+        def remove_batch(transaction):
+            snapshot = ref.get(transaction=transaction)
+            record = snapshot.to_dict() if snapshot.exists else None
+            if not record or record.get("purge_state") not in {"pending", "complete"}:
+                raise StatblockNotFoundError(statblock_id)
+            if record["purge_state"] == "complete":
+                return False
+            batch = list(revisions.limit(100).stream(transaction=transaction))
+            for revision in batch:
+                transaction.delete(revision.reference)
+            if not batch:
+                transaction.update(ref, {"purge_state": "complete"})
+            return bool(batch)
+
+        try:
+            fence(self._client.transaction())
+            while remove_batch(self._client.transaction()):
+                pass
+        except (StatblockNotFoundError, StaleParentRevisionError):
+            raise
+        except Exception as error:
+            raise TransactionIndeterminateError() from error
 
     def get_idempotency(
         self, caller_scope: str, operation: str, idempotency_key: str
@@ -1262,7 +1311,7 @@ class FirestoreStatblockPersistenceRepository:
                 return
 
             statblock_snap = statblock_ref.get(transaction=transaction)
-            if not statblock_snap.exists:
+            if not statblock_snap.exists or statblock_snap.to_dict().get("purge_state"):
                 raise StatblockNotFoundError(command.statblock_id)
             statblock = StatblockResourceV1.model_validate(statblock_snap.to_dict())
 
