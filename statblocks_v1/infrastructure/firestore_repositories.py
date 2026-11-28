@@ -1027,35 +1027,40 @@ class FirestoreStatblockPersistenceRepository:
         return StatblockResourceV1.model_validate(snapshot.to_dict())
 
     def get_revision(self, statblock_id: str, revision_id: str) -> StatblockRevisionResourceV1:
-        try:
-            parent = self._document(self._statblocks_collection, statblock_id).get()
-            if not parent.exists or parent.to_dict().get("purge_state"):
-                raise StatblockNotFoundError(statblock_id)
-            snapshot = self._revision_document(statblock_id, revision_id).get()
-        except StatblockNotFoundError:
-            raise
-        except Exception as error:
-            raise PersistenceUnavailableError() from error
+        snapshot, = self._read_revision_snapshots(statblock_id, revision_id=revision_id)
         if not snapshot.exists:
             raise RevisionNotFoundError(revision_id)
         return StatblockRevisionResourceV1.model_validate(snapshot.to_dict())
 
     def list_for_statblock(self, statblock_id: str) -> list[StatblockRevisionResourceV1]:
-        try:
-            parent = self._document(self._statblocks_collection, statblock_id).get()
-            if not parent.exists or parent.to_dict().get("purge_state"):
+        return [
+            StatblockRevisionResourceV1.model_validate(snapshot.to_dict())
+            for snapshot in self._read_revision_snapshots(statblock_id)
+        ]
+
+    def _read_revision_snapshots(
+        self, statblock_id: str, *, revision_id: str | None = None
+    ) -> list[Any]:
+        parent = self._document(self._statblocks_collection, statblock_id)
+        revisions = parent.collection("revisions")
+
+        def require_visible_parent():
+            snapshot = parent.get()
+            if not snapshot.exists or snapshot.to_dict().get("purge_state"):
                 raise StatblockNotFoundError(statblock_id)
-            snapshots = list(
-                self._document(self._statblocks_collection, statblock_id).collection("revisions").stream()
-            )
+
+        try:
+            require_visible_parent()
+            snapshots = ([revisions.document(revision_id).get()] if revision_id is not None
+                         else list(revisions.stream()))
+            # The marker is monotonic. If purge started during the child read,
+            # reject the result, including an incomplete revision list.
+            require_visible_parent()
+            return snapshots
         except StatblockNotFoundError:
             raise
         except Exception as error:
             raise PersistenceUnavailableError() from error
-        return [
-            StatblockRevisionResourceV1.model_validate(snapshot.to_dict())
-            for snapshot in snapshots
-        ]
 
     def purge_statblock_revisions(self, statblock_id: str, expected_revision_id: str) -> None:
         """Fence the identity, then remove revision documents in retryable batches.

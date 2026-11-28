@@ -321,3 +321,26 @@ def test_firestore_dump_stringifies_asset_http_urls(load_fixture) -> None:
     )
     assert isinstance(revision_payload["asset_bindings"][0]["asset"]["url"], str)
     assert isinstance(candidate_payload["expires_at"], datetime)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_revision_reader_rejects_results_when_purge_starts_during_read(exact):
+    from statblocks_v1.domain.errors import StatblockNotFoundError
+
+    def snapshot(data):
+        return SimpleNamespace(exists=True, to_dict=lambda: data)
+
+    parent_reads = iter([snapshot({"latest_revision_id": "rev_x"}),
+                         snapshot({"purge_state": "pending"})])
+    children = SimpleNamespace(
+        document=lambda _: SimpleNamespace(get=lambda: snapshot({})),
+        stream=lambda: iter([snapshot({})]),
+    )
+    parent = SimpleNamespace(get=lambda: next(parent_reads), collection=lambda _: children)
+    client = SimpleNamespace(collection=lambda _: SimpleNamespace(document=lambda _: parent))
+    repository = FirestoreStatblockPersistenceRepository(client)
+    with pytest.raises(StatblockNotFoundError):
+        if exact:
+            repository.get_revision("sb_x", "rev_x")
+        else:
+            repository.list_for_statblock("sb_x")
