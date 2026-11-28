@@ -618,6 +618,8 @@ class StatblockPersistenceRepository(
         self, command: "AppendRevisionCommand"
     ) -> StatblockRevisionResourceV1: ...
 
+    def purge_statblock_revisions(self, statblock_id: str, expected_revision_id: str) -> None: ...
+
 
 class CreateStatblockCommand:
     """Immutable create intent: inputs are snapshotted and the digest is fixed."""
