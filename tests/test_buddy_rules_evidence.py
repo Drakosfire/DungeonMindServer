@@ -40,6 +40,8 @@ def test_buddy_reads_verified_edition_without_changing_public_selection(monkeypa
     assert [p["page"] for p in hits] == ["III", None]
     assert hits == search().json()["passages"]
     assert service.loader is original and service.active_rulebook_id == "original"
+    assert service.get_loader("new") is loader
+    assert service.loader is loader and service.active_rulebook_id == "new"
     data["metadata_sha256"] = "c"*64
     assert search().status_code == 409
     assert search(edition=routes.buddy_books()["books"][0]["edition"]).status_code == 503

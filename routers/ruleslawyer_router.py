@@ -110,7 +110,7 @@ class RulesLawyerService:
             if rulebook_id:
                 manifest = RulesIndexManifest(RULESLAWYER_DATA_DIR)
                 manifest.verify(rulebook_id, embeddings_resolved, json_resolved)
-                edition = next(b["edition"] for b in buddy_evidence.catalog(manifest) if b["book"] == rulebook_id)
+                edition = buddy_evidence.edition_id(rulebook_id, manifest.books[rulebook_id])
             loader = EmbeddingLoader(
                 embeddings_file_path=str(embeddings_resolved),
                 enhanced_json_path=str(json_resolved),
@@ -131,6 +131,9 @@ class RulesLawyerService:
                     if rulebook_id not in manifest.books:
                         raise HTTPException(status_code=404, detail="Rulebook is unavailable")
                     self.load_embeddings(f"{rulebook_id}_embeddings.csv", f"{rulebook_id}.json", rulebook_id, activate=activate)
+                if activate:
+                    self.loader = self.loaders[rulebook_id]
+                    self.active_rulebook_id = rulebook_id
                 return self.loaders[rulebook_id]
             if not activate:
                 raise HTTPException(404, detail="Published rulebook unavailable")

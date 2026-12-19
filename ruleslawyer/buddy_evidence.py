@@ -18,10 +18,14 @@ def digest(parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def edition_id(book, data):
+    return digest([book, data["metadata_sha256"], data["mpnet_index_sha256"]])
+
+
 def catalog(manifest):
     return [{
         "book": book, "title": data["title"],
-        "edition": digest([book, data["metadata_sha256"], data["mpnet_index_sha256"]]),
+        "edition": edition_id(book, data),
     } for book, data in manifest.books.items() if re.fullmatch(r"[A-Za-z0-9_-]{1,96}", book)]
 
 
