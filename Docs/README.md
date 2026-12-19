@@ -77,3 +77,20 @@ An open or stacked PR is proposed behavior, not current `main` authority.
 - cross-repository ownership/contracts/sequencing → DungeonOverMind.
 
 Do not preserve stale docs merely because they once mattered.
+
+## Buddy rulebook evidence
+
+Buddy reads GET `/api/ruleslawyer/internal/books` and posts `book`, `edition` and
+`question` to `/api/ruleslawyer/internal/passages`. Both require the existing
+DungeonBuddy internal key. Keep these calls server-side after user authorization.
+The mounted manifest supplies the book ID and title. The edition binds the book
+and both file checksums. Return 409 on a stale selection and 503 when the
+mounted index cannot serve that edition. Publish artifacts immutably and
+restart workers when changing them.
+
+The response carries the edition and up to twelve unique ranked passages.
+Each ID binds the edition, page label, section and complete passage. A page
+can be absent or use Roman numerals. Do not invent a page or treat a match
+as a ruling. The consumer owns answer generation and validates citations.
+Buddy searches never change the standalone selection. No new writer, storage,
+index build or change to the public evidence route is included.

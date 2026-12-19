@@ -6,6 +6,7 @@ from html import escape
 import logging
 import re
 from threading import RLock
+from ruleslawyer import buddy_evidence
 from ruleslawyer.index_manifest import RulesIndexManifest
 from ruleslawyer.ruleslawyer_helper import EmbeddingLoader, generate_bot_response_stream
 from models.ruleslawyer_models import (
@@ -99,32 +100,40 @@ class RulesLawyerService:
         self.loader: Optional[EmbeddingLoader] = None
         self.active_rulebook_id: str | None = None
         self.loaders: dict[str, EmbeddingLoader] = {}
+        self.editions: dict[str, str] = {}
         self.load_lock = RLock()
     
-    def load_embeddings(self, embeddings_file_path: str, enhanced_json_path: str, rulebook_id: str | None = None) -> None:
+    def load_embeddings(self, embeddings_file_path: str, enhanced_json_path: str, rulebook_id: str | None = None, *, activate: bool = True) -> None:
         with self.load_lock:
             embeddings_resolved = _resolve_under_ruleslawyer_data_dir(embeddings_file_path)
             json_resolved = _resolve_under_ruleslawyer_data_dir(enhanced_json_path)
             if rulebook_id:
-                RulesIndexManifest(RULESLAWYER_DATA_DIR).verify(rulebook_id, embeddings_resolved, json_resolved)
+                manifest = RulesIndexManifest(RULESLAWYER_DATA_DIR)
+                manifest.verify(rulebook_id, embeddings_resolved, json_resolved)
+                edition = next(b["edition"] for b in buddy_evidence.catalog(manifest) if b["book"] == rulebook_id)
             loader = EmbeddingLoader(
                 embeddings_file_path=str(embeddings_resolved),
                 enhanced_json_path=str(json_resolved),
             )
             if rulebook_id:
                 self.loaders[rulebook_id] = loader
+                self.editions[rulebook_id] = edition
+                if not activate:
+                    return
                 self.active_rulebook_id = rulebook_id
             self.loader = loader
 
-    def get_loader(self, rulebook_id: str | None = None) -> EmbeddingLoader:
+    def get_loader(self, rulebook_id: str | None = None, *, activate: bool = True) -> EmbeddingLoader:
         with self.load_lock:
             if rulebook_id and (RULESLAWYER_DATA_DIR / "manifest.json").is_file():
                 if rulebook_id not in self.loaders:
                     manifest = RulesIndexManifest(RULESLAWYER_DATA_DIR)
                     if rulebook_id not in manifest.books:
                         raise HTTPException(status_code=404, detail="Rulebook is unavailable")
-                    self.load_embeddings(f"{rulebook_id}_embeddings.csv", f"{rulebook_id}.json", rulebook_id)
+                    self.load_embeddings(f"{rulebook_id}_embeddings.csv", f"{rulebook_id}.json", rulebook_id, activate=activate)
                 return self.loaders[rulebook_id]
+            if not activate:
+                raise HTTPException(404, detail="Published rulebook unavailable")
             if not self.loader:
                 raise HTTPException(status_code=400, detail="No embeddings loaded")
             if rulebook_id and self.active_rulebook_id and rulebook_id != self.active_rulebook_id:
@@ -388,3 +397,31 @@ async def query_rules(
         total_duration = (time_module.time() - request_start_time) * 1000
         logger.error(f"❌ [RulesLawyer] Error processing query after {total_duration:.2f}ms: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to process query")
+
+
+
+@router.get("/internal/books", dependencies=[Depends(require_dungeonbuddy_internal_key)])
+def buddy_books():
+    try:
+        return {"books": buddy_evidence.catalog(RulesIndexManifest(RULESLAWYER_DATA_DIR))}
+    except Exception:
+        raise HTTPException(503, "Published rulebooks unavailable") from None
+
+
+@router.post("/internal/passages", dependencies=[Depends(require_dungeonbuddy_internal_key)])
+def buddy_passages(query: buddy_evidence.EvidenceQuery):
+    service = rules_lawyer_service
+    with service.load_lock:
+        books = buddy_books()["books"]
+        if not any(book["book"] == query.book and book["edition"] == query.edition for book in books):
+            raise HTTPException(409, "Refresh the published rulebooks")
+        try:
+            loader = service.get_loader(query.book, activate=False)
+            if service.editions.get(query.book) != query.edition:
+                raise ValueError("Index changed since worker startup")
+        except Exception:
+            raise HTTPException(503, "Published rulebook unavailable") from None
+    try:
+        return buddy_evidence.passages(loader, query)
+    except Exception:
+        raise HTTPException(503, "Rulebook search unavailable") from None
